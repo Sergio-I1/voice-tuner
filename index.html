@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Tuner</title>
+<style>
+:root{
+  --bg:#14161b; --panel:#1d2027; --line:#2c303a; --ink:#eef0f4; --dim:#8a90a0;
+  --good:#2ecc71; --near:#f1c40f; --off:#ff6b4a;
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0;font-weight:700}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--dim);font-size:14px}
+button{font:inherit;font-weight:600;padding:10px 18px;border-radius:10px;border:0;background:var(--good);color:#08240f;cursor:pointer;min-height:44px}
+button.stop{background:#3a3f4b;color:var(--ink)}
+select,input{font:inherit;font-size:15px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;min-height:38px}
+input{width:70px}
+main{flex:1;display:grid;grid-template-columns:110px minmax(0,1fr);gap:16px;padding:16px 20px}
+
+/* Left: note letters */
+.notes{display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px}
+.n{flex:1;display:flex;align-items:center;justify-content:center;border-radius:8px;font-weight:700;font-size:20px;color:var(--dim);transition:background .08s,color .08s;min-height:30px}
+.n.sharp{font-size:16px;opacity:.85}
+.n.on{color:#111}
+.n.on.good{background:var(--good)}
+.n.on.near{background:var(--near)}
+.n.on.off{background:var(--off)}
+
+/* Right */
+.right{display:flex;flex-direction:column;gap:16px}
+.wave{position:relative;height:200px;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.wave canvas{position:absolute;inset:0;width:100%;height:100%}
+.big{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;text-align:center}
+.note{font-size:clamp(80px,16vw,150px);font-weight:800;line-height:1;letter-spacing:-2px;transition:color .1s}
+.note sub{font-size:.35em;font-weight:600;color:var(--dim);letter-spacing:0;vertical-align:baseline}
+.note.good{color:var(--good)} .note.near{color:var(--near)} .note.off{color:var(--off)} .note.idle{color:#3a3f4b}
+.info{color:var(--dim);font-size:15px;margin-top:6px;font-variant-numeric:tabular-nums}
+.hint{font-size:20px;font-weight:600;margin-top:4px;min-height:30px}
+
+/* Tuner meter */
+.meter{position:relative;height:86px;margin:18px auto 4px;max-width:640px}
+.scale{position:absolute;left:0;right:0;top:20px;height:30px;border-radius:8px;
+  background:linear-gradient(90deg,var(--off) 0%,var(--near) 35%,var(--good) 45%,var(--good) 55%,var(--near) 65%,var(--off) 100%);opacity:.25}
+.tick{position:absolute;top:14px;width:2px;height:42px;background:var(--dim);transform:translateX(-1px)}
+.tick.mid{background:var(--ink);height:50px;top:10px;width:3px}
+.lab{position:absolute;top:62px;font-size:13px;color:var(--dim);transform:translateX(-50%);white-space:nowrap}
+.needle{position:absolute;top:4px;width:6px;height:60px;border-radius:3px;background:var(--ink);left:50%;transform:translateX(-3px);transition:left .09s linear,background .1s;box-shadow:0 0 12px rgba(0,0,0,.6)}
+.needle.good{background:var(--good)} .needle.near{background:var(--near)} .needle.off{background:var(--off)}
+.needle.idle{opacity:.2}
+.msg{color:var(--dim);text-align:center;padding:8px;font-size:14px}
+footer{color:var(--dim);font-size:13px;text-align:center;padding:10px}
+@media(max-width:600px){main{grid-template-columns:70px minmax(0,1fr);padding:10px;gap:10px}.n{font-size:16px}.wave{height:150px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice Tuner</h1>
+  <div class="controls">
+    <label>Green within ±
+      <select id="tol"><option>3</option><option selected>5</option><option>10</option><option>15</option></select> cents</label>
+    <label>A4 = <input id="a4" type="number" value="440" min="400" max="480"> Hz</label>
+    <button id="go">Start mic</button>
+  </div>
+</header>
+
+<main>
+  <div class="notes" id="notes"></div>
+  <div class="right">
+    <div class="wave"><canvas id="cv"></canvas></div>
+    <div class="big">
+      <div class="note idle" id="note">–</div>
+      <div class="hint" id="hint">Press "Start mic" and sing a note</div>
+      <div class="meter" id="meter">
+        <div class="scale"></div>
+        <div class="needle idle" id="needle"></div>
+      </div>
+      <div class="info" id="info">&nbsp;</div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+</main>
+<footer>Idea from Sergio Ibarra. Built with Claude.</footer>
+
+<script>
+{
+const NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+const $ = id => document.getElementById(id);
+const notesEl = $("notes"), noteEl = $("note"), hintEl = $("hint"), infoEl = $("info"),
+      needle = $("needle"), meter = $("meter"), cv = $("cv"), ctx2 = cv.getContext("2d"), msg = $("msg");
+
+// Left column: B at top, C at bottom (like going up a piano)
+notesEl.innerHTML = NAMES.slice().reverse().map(n =>
+  `<div class="n ${n.includes("#") ? "sharp" : ""}" data-n="${n}">${n}</div>`).join("");
+
+// Meter ticks: -50 to +50 cents
+for (let c = -50; c <= 50; c += 10) {
+  const left = (c + 50) + "%";
+  const t = document.createElement("div");
+  t.className = "tick" + (c === 0 ? " mid" : "");
+  t.style.left = left; meter.appendChild(t);
+  if (c % 25 === 0 || c === 0 || Math.abs(c) === 50) {}
+}
+[[-50,"-50 (flat)"],[-25,"-25"],[0,"0"],[25,"+25"],[50,"+50 (sharp)"]].forEach(([c,txt])=>{
+  const l = document.createElement("div"); l.className = "lab";
+  l.style.left = (c + 50) + "%"; l.textContent = txt; meter.appendChild(l);
+});
+
+let audioCtx = null, analyser = null, stream = null, buf = null, running = false;
+let recent = [], lastHeard = 0;
+
+$("go").addEventListener("click", async () => {
+  if (running) { stop(); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+  } catch (e) {
+    msg.textContent = "Couldn't get the microphone. Allow mic access in your browser, then try again.";
+    return;
+  }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = audioCtx.createMediaStreamSource(stream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 4096;
+  src.connect(analyser);
+  buf = new Float32Array(analyser.fftSize);
+  running = true; msg.textContent = "";
+  $("go").textContent = "Stop mic"; $("go").classList.add("stop");
+  hintEl.textContent = "Sing a note…";
+  loop();
+});
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  $("go").textContent = "Start mic"; $("go").classList.remove("stop");
+  setIdle("Press \"Start mic\" and sing a note");
+  drawWave(null, "idle");
+}
+
+// Pitch detection by autocorrelation (finds how often the wave repeats)
+function detectPitch(b, sr) {
+  let size = b.length, rms = 0;
+  for (let i = 0; i < size; i++) rms += b[i] * b[i];
+  rms = Math.sqrt(rms / size);
+  if (rms < 0.012) return -1;               // too quiet = silence
+
+  // trim the quiet edges
+  let r1 = 0, r2 = size - 1, th = 0.2;
+  for (let i = 0; i < size / 2; i++) if (Math.abs(b[i]) < th) { r1 = i; break; }
+  for (let i = 1; i < size / 2; i++) if (Math.abs(b[size - i]) < th) { r2 = size - i; break; }
+  const x = b.slice(r1, r2); size = x.length;
+  if (size < 200) return -1;
+
+  const c = new Float32Array(size);
+  const maxLag = Math.min(size, Math.floor(sr / 60)); // lowest note ~60 Hz
+  for (let lag = 0; lag < maxLag; lag++) {
+    let s = 0;
+    for (let i = 0; i < size - lag; i++) s += x[i] * x[i + lag];
+    c[lag] = s;
+  }
+  let d = 0; while (d < maxLag - 1 && c[d] > c[d + 1]) d++;
+  let maxV = -1, maxP = -1;
+  for (let i = d; i < maxLag; i++) if (c[i] > maxV) { maxV = c[i]; maxP = i; }
+  if (maxP <= 0 || maxV < c[0] * 0.3) return -1;   // not a clear pitch
+  // smooth the peak position (parabola fit)
+  const a = c[maxP - 1] || 0, bb = c[maxP], cc = c[maxP + 1] || 0;
+  const A = (a + cc - 2 * bb) / 2, B = (cc - a) / 2;
+  const T = A ? maxP - B / (2 * A) : maxP;
+  const f = sr / T;
+  return (f > 60 && f < 1500) ? f : -1;
+}
+
+function median(arr) { const s = arr.slice().sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
+
+function loop() {
+  if (!running) return;
+  analyser.getFloatTimeDomainData(buf);
+  const f = detectPitch(buf, audioCtx.sampleRate);
+  const now = performance.now();
+  let state = "idle";
+
+  if (f > 0) {
+    recent.push(f); if (recent.length > 5) recent.shift();
+    lastHeard = now;
+    const freq = median(recent);
+    const a4 = parseFloat($("a4").value) || 440;
+    const n = 12 * Math.log2(freq / a4) + 69;
+    const midi = Math.round(n);
+    const cents = Math.round((n - midi) * 100);
+    const name = NAMES[((midi % 12) + 12) % 12];
+    const oct = Math.floor(midi / 12) - 1;
+    const tol = parseFloat($("tol").value);
+    state = Math.abs(cents) <= tol ? "good" : Math.abs(cents) <= 20 ? "near" : "off";
+    show(name, oct, cents, freq, state, tol);
+  } else if (now - lastHeard > 400) {
+    recent = [];
+    setIdle("Sing a note…");
+  } else {
+    state = noteEl.className.replace("note ", "");
+  }
+  drawWave(f > 0 || now - lastHeard < 400 ? buf : null, state);
+  requestAnimationFrame(loop);
+}
+
+function show(name, oct, cents, freq, state, tol) {
+  noteEl.className = "note " + state;
+  noteEl.innerHTML = name + "<sub>" + oct + "</sub>";
+  const pos = Math.max(-50, Math.min(50, cents));
+  needle.style.left = (pos + 50) + "%";
+  needle.className = "needle " + state;
+  hintEl.textContent = state === "good" ? "In tune! ✓"
+    : cents < 0 ? "A little low — go up ↑" : "A little high — go down ↓";
+  hintEl.style.color = state === "good" ? "var(--good)" : "var(--ink)";
+  infoEl.textContent = freq.toFixed(1) + " Hz   ·   " + (cents > 0 ? "+" : "") + cents + " cents";
+  document.querySelectorAll(".n").forEach(el => {
+    el.className = "n" + (el.dataset.n.includes("#") ? " sharp" : "") +
+      (el.dataset.n === name ? " on " + state : "");
+  });
+}
+
+function setIdle(text) {
+  noteEl.className = "note idle"; noteEl.textContent = "–";
+  needle.className = "needle idle"; needle.style.left = "50%";
+  hintEl.textContent = text; hintEl.style.color = "var(--dim)";
+  infoEl.innerHTML = "&nbsp;";
+  document.querySelectorAll(".n").forEach(el => el.classList.remove("on", "good", "near", "off"));
+}
+
+function drawWave(data, state) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx2.clearRect(0, 0, W, H);
+  // center line
+  ctx2.strokeStyle = "#2c303a"; ctx2.lineWidth = 1;
+  ctx2.beginPath(); ctx2.moveTo(0, H / 2); ctx2.lineTo(W, H / 2); ctx2.stroke();
+  if (!data) return;
+  const colors = { good: "#2ecc71", near: "#f1c40f", off: "#ff6b4a", idle: "#8a90a0" };
+  ctx2.strokeStyle = colors[state] || colors.idle;
+  ctx2.lineWidth = 2.5;
+  // find a rising zero-crossing so the wave stands still instead of jittering
+  let start = 0;
+  for (let i = 1; i < data.length / 2; i++) if (data[i - 1] < 0 && data[i] >= 0) { start = i; break; }
+  const span = 1024;
+  let peak = 0.05; for (let i = start; i < start + span; i++) peak = Math.max(peak, Math.abs(data[i] || 0));
+  ctx2.beginPath();
+  for (let i = 0; i < span; i++) {
+    const x = (i / (span - 1)) * W;
+    const y = H / 2 - ((data[start + i] || 0) / peak) * (H * 0.42);
+    i ? ctx2.lineTo(x, y) : ctx2.moveTo(x, y);
+  }
+  ctx2.stroke();
+}
+
+new ResizeObserver(() => { if (!running) drawWave(null, "idle"); }).observe(cv);
+drawWave(null, "idle");
+}
+</script>
+</body>
+</html>
